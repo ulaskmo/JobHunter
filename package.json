@@ -1,15 +1,14 @@
 {
   "name": "job-hunter",
   "version": "1.0.0",
-  "description": "Local job-hunting dashboard: scrapes RemoteOK / LinkedIn / Kariyer.net, scores against location & skill preferences, pings Telegram on priority hits.",
+  "description": "Local job-hunting dashboard: scrapes LinkedIn, Kariyer.net, Indeed, company career boards and remote job boards, then scores every ad against location & skill preferences.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
     "rescore": "node rescore.js",
-    "verify": "node verify.js",
     "indeed-login": "node scrapers/indeed.js --login",
-    "scrape": "node -e \"require('./scrapers/remoteok').scrapeRemoteOK().then(()=>process.exit())\""
+    "check": "node scorer.js && node skills.js --check && node outreach.js --check && node scrapers/linkedin.js --check && node scrapers/himalayas.js --check && node scrapers/kariyer.js --check && node scrapers/indeed.js --check"
   },
   "keywords": [],
   "author": "",
@@ -22,9 +21,7 @@
     "imapflow": "^2.2.8",
     "mailparser": "^3.9.36",
     "node-cron": "^4.2.1",
-    "node-telegram-bot-api": "^0.67.0",
     "nodemailer": "^10.0.16",
-    "patchright": "^1.63.0",
-    "playwright": "^1.59.1"
+    "patchright": "^1.63.0"
   }
 }

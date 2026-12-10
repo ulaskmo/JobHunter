@@ -72,16 +72,11 @@ for (const col of [
   "ALTER TABLE jobs ADD COLUMN filter_reason TEXT",
   // Star — independent of status, so a favourite stays starred after applying.
   "ALTER TABLE jobs ADD COLUMN favorite INTEGER DEFAULT 0",
+  // LinkedIn description fetches attempted, so a dead posting isn't retried forever.
+  "ALTER TABLE jobs ADD COLUMN enrich_tries INTEGER DEFAULT 0",
 ]) {
   try { db.exec(col); } catch (e) { /* column already exists */ }
 }
-
-// Telegram de-dupe: a job is alerted once. When the column is first added,
-// mark every existing row as already notified so we don't flood the chat.
-try {
-  db.exec("ALTER TABLE jobs ADD COLUMN notified_at TEXT");
-  db.exec("UPDATE jobs SET notified_at = datetime('now')");
-} catch (e) { /* column already exists */ }
 
 // LinkedIn cards used to capture "\n\n   1 week ago" into the location.
 db.exec(`UPDATE jobs SET location = trim(substr(location, 1, instr(location, char(10)) - 1))
@@ -94,10 +89,6 @@ const POSTED_AT = "COALESCE(NULLIF(posted_date, ''), scraped_at)";
 const insertJob = db.prepare(`
   INSERT OR IGNORE INTO jobs (external_id, source, title, company, location, salary, description, url, posted_date, tags, job_type, experience_level, is_remote, is_easy_apply, score, rating, score_breakdown, filter_reason)
   VALUES (@external_id, @source, @title, @company, @location, @salary, @description, @url, @posted_date, @tags, @job_type, @experience_level, @is_remote, @is_easy_apply, @score, @rating, @score_breakdown, @filter_reason)
-`);
-
-const updateJobScore = db.prepare(`
-  UPDATE jobs SET score = @score, score_breakdown = @score_breakdown WHERE id = @id
 `);
 
 const setJobStatus = db.prepare(`
@@ -113,14 +104,6 @@ const updateJobStatus = {
     if (["applied", "interview", "rejected"].includes(status)) insertApplication.run(id, status);
   }),
 };
-
-const getJobs = db.prepare(`
-  SELECT * FROM jobs ORDER BY score DESC, scraped_at DESC
-`);
-
-const getJobsByStatus = db.prepare(`
-  SELECT * FROM jobs WHERE status = @status ORDER BY score DESC, scraped_at DESC
-`);
 
 const getJobById = db.prepare(`
   SELECT * FROM jobs WHERE id = @id
@@ -146,12 +129,6 @@ const logScrape = db.prepare(`
   VALUES (@source, @jobs_found, @new_jobs, @errors, @duration_ms)
 `);
 
-const searchJobs = db.prepare(`
-  SELECT * FROM jobs
-  WHERE (title LIKE @query OR company LIKE @query OR description LIKE @query OR tags LIKE @query)
-  ORDER BY score DESC, scraped_at DESC
-`);
-
 // Score a scraped job and insert it. Rule-filtered jobs are stored with their
 // filter_reason (shown in the Filtered tab) so a bad rule can be spotted —
 // except plain non-software titles, which are pure noise.
@@ -164,20 +141,19 @@ function ingestJob(job) {
   job.score_breakdown = s.breakdown;
   job.filter_reason = s.filter_reason;
   if (s.is_remote) job.is_remote = 1;
-  try { return insertJob.run(job).changes > 0 && !s.hidden; } catch (e) { return false; }
+  // One date format for every source, so SQLite's julianday() can always read it.
+  const d = job.posted_date ? new Date(job.posted_date) : null;
+  job.posted_date = d && !isNaN(d) ? d.toISOString() : null;
+  try { return insertJob.run(job).changes > 0 && !s.hidden; }
+  catch (e) { console.error(`[ingest] ${job.source} "${job.title}": ${e.message}`); return false; }
 }
 
 module.exports = {
   db,
   POSTED_AT,
   ingestJob,
-  insertJob,
-  updateJobScore,
   updateJobStatus,
-  getJobs,
-  getJobsByStatus,
   getJobById,
   getStats,
   logScrape,
-  searchJobs,
 };

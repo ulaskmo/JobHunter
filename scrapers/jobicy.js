@@ -15,8 +15,6 @@ const QUERIES = [
   { tag: "backend" },
   { tag: "frontend" },
   { tag: "junior" },
-  { tag: "ai" },
-  { tag: "ml" },
   {},
 ];
 

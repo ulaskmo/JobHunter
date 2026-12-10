@@ -1,9 +1,9 @@
 const { ingestJob, logScrape } = require("../database");
 const { fetchJSON, stripHTML, sleep } = require("./_http");
-const { KEYWORDS_TR } = require("./linkedin_tr");
+const { KEYWORDS_TR, KEYWORDS_WIDE } = require("./linkedin");
 
-// Workable's cross-company search (jobs.workable.com) filtered to Turkey — covers
-// every company in Turkey that hires through Workable, no per-company list needed.
+// Workable's cross-company search (jobs.workable.com) filtered by country — covers
+// every company there that hires through Workable, no per-company list needed.
 
 const MAX_PAGES = 3;
 
@@ -36,10 +36,14 @@ async function scrapeWorkable() {
   let newJobs = 0;
   const errors = [];
 
-  for (const kw of KEYWORDS_TR) {
+  const searches = [
+    ...KEYWORDS_TR.map((kw) => [kw, "Turkey"]),
+    ...KEYWORDS_WIDE.map((kw) => [kw, "Ireland"]),
+  ];
+  for (const [kw, location] of searches) {
     let token = null;
     for (let p = 0; p < MAX_PAGES; p++) {
-      const params = new URLSearchParams({ query: kw, location: "Turkey" });
+      const params = new URLSearchParams({ query: kw, location });
       if (token) params.set("pageToken", token);
       try {
         const data = await fetchJSON(`https://jobs.workable.com/api/v1/jobs?${params}`);

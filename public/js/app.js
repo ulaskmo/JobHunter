@@ -40,8 +40,12 @@ function setView(view) {
   loadJobs(0);
 }
 
-async function loadJobs(page = 0) {
+// keepPlace: re-read the same page after an action (Applied, Save, ★…) without
+// blanking the list or jumping back to the top.
+let loadSeq = 0;
+async function loadJobs(page = 0, keepPlace = false) {
   currentPage = page;
+  const seq = ++loadSeq;
   const params = new URLSearchParams({
     status: currentView,
     source: document.getElementById("sourceFilter").value,
@@ -56,11 +60,13 @@ async function loadJobs(page = 0) {
   });
 
   const list = document.getElementById("jobsList");
-  list.innerHTML = '<div class="loading">Loading...</div>';
+  const place = keepPlace ? list.scrollTop : 0;
+  if (!keepPlace) list.innerHTML = '<div class="loading">Loading...</div>';
 
   try {
     const res = await fetch(`/api/jobs?${params}`);
     const data = await res.json();
+    if (seq !== loadSeq) return; // a newer search/filter is already on its way
     document.getElementById("leftCount").textContent = data.total;
 
     if (data.jobs.length === 0) {
@@ -77,6 +83,7 @@ async function loadJobs(page = 0) {
     }
 
     list.innerHTML = data.jobs.map((job) => renderJobCard(job, false)).join("");
+    list.scrollTop = place;
     renderPagination(data.total, page);
   } catch (e) {
     list.innerHTML = '<div class="loading">Error loading jobs.</div>';
@@ -89,12 +96,12 @@ async function loadApplied() {
   const list = document.getElementById("appliedList");
 
   try {
-    const [applied, interview] = await Promise.all(
-      ["applied", "interview"].map((status) =>
+    const [applied, interview, rejected] = await Promise.all(
+      ["applied", "interview", "rejected"].map((status) =>
         fetch(`/api/jobs?${new URLSearchParams({ status, sort, limit: 200 })}`).then((r) => r.json())
       )
     );
-    const all = [...interview.jobs, ...applied.jobs];
+    const all = [...interview.jobs, ...applied.jobs, ...rejected.jobs];
     document.getElementById("rightCount").textContent = applied.total + interview.total;
 
     list.innerHTML = all.length
@@ -155,7 +162,7 @@ function renderJobCard(job, isAppliedPanel) {
   const tags = renderTags(job);
 
   if (isAppliedPanel) {
-    const statusLabel = job.status === "interview" ? "Interview" : "Applied";
+    const statusLabel = { interview: "Interview", rejected: "Rejected" }[job.status] || "Applied";
     const appliedDate = job.applied_at ? sqliteDate(job.applied_at).toLocaleDateString() : "";
     return `
       <div class="job-card tier-${tier}">
@@ -198,9 +205,13 @@ function renderJobCard(job, isAppliedPanel) {
 function renderPagination(total, current) {
   const totalPages = Math.ceil(total / PAGE_SIZE);
   if (totalPages <= 1) { document.getElementById("pagination").innerHTML = ""; return; }
-  let html = "";
-  for (let i = 0; i < totalPages && i < 20; i++) {
+  // First, last and a window around the current page — every page stays reachable.
+  let html = "", prev = -1;
+  for (let i = 0; i < totalPages; i++) {
+    if (i !== 0 && i !== totalPages - 1 && Math.abs(i - current) > 4) continue;
+    if (i - prev > 1) html += '<span class="gap">…</span>';
     html += `<button class="${i === current ? "active" : ""}" onclick="loadJobs(${i})">${i + 1}</button>`;
+    prev = i;
   }
   document.getElementById("pagination").innerHTML = html;
 }
@@ -208,8 +219,19 @@ function renderPagination(total, current) {
 // ─── Actions ──────────────────────────────────────────────────────────────────
 async function openPosting(id) {
   const win = window.open("", "_blank"); // open synchronously so popup blockers allow it
-  const job = await fetch(`/api/jobs/${id}`).then((r) => r.json());
-  if (win) win.location = job.url;
+  try {
+    const job = await fetch(`/api/jobs/${id}`).then((r) => r.json());
+    // LinkedIn's login cookie only covers www.linkedin.com. The scraped tr./ie./… links
+    // open logged-out, and LinkedIn answers those with an empty page once the scraper
+    // has used up this IP's guest allowance.
+    const li = job.source === "linkedin" && String(job.external_id).match(/\d+$/);
+    const url = li ? `https://www.linkedin.com/jobs/view/${li[0]}` : job.url;
+    if (!url) throw new Error("no url");
+    if (win) win.location = url;
+  } catch (e) {
+    if (win) win.close(); // never leave an empty tab behind
+    alert("Couldn't open this posting — is the app still running?");
+  }
 }
 
 async function updateStatus(id, status, { undoable = true } = {}) {
@@ -253,7 +275,7 @@ function showToast(text, onUndo) {
 }
 
 function refreshAll() {
-  loadJobs(currentPage);
+  loadJobs(currentPage, true);
   loadApplied();
   loadStats();
 }
@@ -310,15 +332,77 @@ function closeModal() { document.getElementById("jobModal").classList.remove("ac
 async function triggerScrape() {
   const btn = document.getElementById("scrapeBtn");
   btn.textContent = "Scanning...";
-  btn.classList.add("loading");
+  btn.classList.add("busy");
   try {
+    // 409 = a background scan is already running; either way, wait for it to finish.
     await fetch("/api/scrape", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
-    setTimeout(refreshAll, 5000);
-    setTimeout(() => { refreshAll(); btn.textContent = "Scan Now"; btn.classList.remove("loading"); }, 60000);
+    watchScan();
   } catch (e) {
     btn.textContent = "Scan Failed";
-    btn.classList.remove("loading");
+    btn.classList.remove("busy");
   }
+}
+
+// Only after YOU press Scan Now: wait quietly until the run is over, then update
+// the counters. The job list is reloaded only if you're sitting at the top of
+// page 1 with an empty search — never under your hands. Background scans don't
+// show on the page at all.
+async function watchScan() {
+  const btn = document.getElementById("scrapeBtn");
+  const st = await fetch("/api/scrape/status").then((r) => r.json()).catch(() => null);
+  if (!st) { btn.textContent = "Scanning… (server not answering)"; return setTimeout(watchScan, 5000); }
+  if (st.running) {
+    btn.textContent = `Scanning… ${st.percent}%`;
+    btn.title = `Still running: ${st.current.join(", ")}`;
+    return setTimeout(watchScan, 5000);
+  }
+  btn.textContent = "Scan Now";
+  btn.title = "";
+  btn.classList.remove("busy");
+  loadStats();
+  loadMarket();
+  const idle = currentPage === 0 && !document.getElementById("searchInput").value &&
+    document.getElementById("jobsList").scrollTop === 0 && !document.getElementById("jobModal").classList.contains("active");
+  if (idle) loadJobs(0);
+}
+
+// ─── Market pulse ─────────────────────────────────────────────────────────────
+// This week's ad count against last week's; the small arrow switches to months.
+let market = null;
+let marketMode = "week";
+
+function renderMarket() {
+  if (!market) return;
+  const unit = marketMode;
+  const series = market[unit];
+  const now = series[series.length - 1], before = series[series.length - 2];
+  const pct = before ? ((now - before) / before) * 100 : 0;
+  const verdict = !before ? `<b>0.0%</b> · last ${unit} not recorded yet`
+    : `<span class="${pct >= 0 ? "up" : "down"}">${pct >= 0 ? "▲" : "▼"}</span> <b>${Math.abs(pct).toFixed(1)}%</b> ${pct >= 0 ? "higher" : "less"} than last ${unit}`;
+  const max = Math.max(1, ...series);
+  const ago = (i) => { const k = series.length - 1 - i; return k === 0 ? `This ${unit}` : k === 1 ? `Last ${unit}` : `${k} ${unit}s ago`; };
+  document.getElementById("market").innerHTML = `
+    <div class="market-title">Market pulse · ${unit === "week" ? "weekly" : "monthly"}
+      <button class="market-switch" onclick="marketMode='${unit === "week" ? "month" : "week"}';renderMarket()" title="Switch to ${unit === "week" ? "monthly" : "weekly"}">${unit === "week" ? "›" : "‹"}</button></div>
+    <div class="market-row"><span class="v">${now.toLocaleString()}</span>job ads this ${unit}</div>
+    <div class="market-row"><span class="v prev">${before.toLocaleString()}</span>last ${unit}</div>
+    <div class="market-verdict">${verdict}</div>
+    <div class="market-bars">${series.map((n, i) => `<div class="mb${i === series.length - 1 ? " now" : ""}" onmouseenter="marketCap('${ago(i)}: ${n.toLocaleString()} ads')" onmouseleave="marketCap()"><i style="height:${(n / max) * 100}%"></i></div>`).join("")}</div>
+    <div class="market-cap" id="marketCap"></div>`;
+  marketCap();
+}
+
+async function loadMarket() {
+  try {
+    market = await fetch("/api/market").then((r) => r.json());
+    renderMarket();
+  } catch (e) {
+    console.error("Failed to load market stats:", e);
+  }
+}
+function marketCap(text) {
+  const el = document.getElementById("marketCap");
+  if (el) el.innerHTML = text ? `<span>${text}</span>` : `<span>${marketMode === "week" ? "8 weeks" : "12 months"} ago</span><span>now</span>`;
 }
 
 function debounceSearch() {
@@ -360,4 +444,26 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal
 loadStats();
 loadJobs(0);
 loadApplied();
+loadMarket();
+// A scan you started keeps running on the server through a page reload: pick it back up.
+fetch("/api/scrape/status").then((r) => r.json()).then((st) => {
+  if (!st.manual) return;
+  document.getElementById("scrapeBtn").classList.add("busy");
+  watchScan();
+}).catch(() => {});
+// Last scan (automatic or manual) in the header corner: start → end · duration.
+const clock = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const day = (iso) => new Date(iso).toDateString() === new Date().toDateString() ? "" : `${new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" })} `;
+const mins = (ms) => `${Math.max(1, Math.round(ms / 60000))} min`;
+async function loadScanInfo() {
+  const st = await fetch("/api/scrape/status").then((r) => r.json()).catch(() => null);
+  const el = document.getElementById("scanInfo");
+  if (!st || !el) return;
+  if (st.running && st.startedAt) el.textContent = `Scanning since ${clock(st.startedAt)} · ${mins(Date.now() - new Date(st.startedAt))} so far`;
+  else if (st.last) el.textContent = `Last scan ${day(st.last.started)}${clock(st.last.started)} → ${clock(st.last.finished)} · took ${mins(new Date(st.last.finished) - new Date(st.last.started))}`;
+  else el.textContent = "";
+}
+loadScanInfo();
+setInterval(loadScanInfo, 30000);
 setInterval(loadStats, 120000);
+setInterval(loadMarket, 30 * 60000);

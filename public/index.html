@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Job Hunter</title>
   <link rel="stylesheet" href="/css/style.css">
+  <script src="/js/theme.js"></script>
 </head>
 <body>
   <header>
@@ -18,8 +19,9 @@
         <span class="chip chip-interview" id="statInterview">0 interview</span>
       </div>
       <div class="header-actions">
+        <span class="scan-info" id="scanInfo"></span>
         <button id="scrapeBtn" onclick="triggerScrape()">Scan Now</button>
-        <a href="/api/cv" target="_blank" class="btn-link">My CV</a>
+        <a href="/skills.html" class="btn-link">Skills</a>
         <a href="/outreach.html" class="btn-link">Outreach</a>
       </div>
     </div>
@@ -101,6 +103,9 @@
       <div id="appliedList" class="jobs-list applied-list">
         <div class="loading">No applications yet</div>
       </div>
+
+      <!-- Market pulse: ads posted this week / month against the period before -->
+      <div class="market" id="market" title="Software job ads found across all your sources, counted by the day they were posted."></div>
     </div>
   </div>
 

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Skills · Job Hunter</title>
+  <link rel="stylesheet" href="/css/style.css">
+  <script src="/js/theme.js"></script>
+  <style>
+    .skills-page { max-width: 1600px; margin: 0 auto; padding: 20px 28px; display: flex; flex-direction: column; gap: 20px; }
+    .skills-page .panel { overflow: visible; }
+    .pad { padding: 14px 16px; }
+    .charts { display: flex; gap: 20px; align-items: flex-start; }
+    .charts .panel { flex: 1; min-width: 0; }
+    .bar-row { display: grid; grid-template-columns: 130px 1fr 74px; gap: 10px; align-items: center; padding: 3px 0; font-size: 13px; }
+    .bar-row .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bar-row .track { height: 14px; }
+    .bar-row .track i { display: block; height: 100%; min-width: 2px; background: var(--line-strong); border-radius: 0 3px 3px 0; }
+    .junior .bar-row .track i { background: var(--s); opacity: 0.55; }
+    .bar-row .val { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; font-size: 12px; }
+    .bar-row .val b { color: var(--text); font-weight: 600; }
+    .none { color: var(--faint); font-size: 13px; }
+    .ad-row { display: flex; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 13px; }
+    .ad-row .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ad-row .d, .ad-row label { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .ad-row button { padding: 3px 9px; font-size: 12px; }
+    .mine-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; padding: 14px 16px; }
+    .stat { border: 1px solid var(--line-soft); border-radius: 6px; padding: 10px 12px; }
+    .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+    .stat span { color: var(--muted); font-size: 12px; }
+    .gaps { display: flex; gap: 20px; padding: 0 16px 14px; flex-wrap: wrap; }
+    .gaps > div { flex: 1; min-width: 240px; }
+    .gaps h3 { font-size: 13px; margin: 0 0 6px; }
+    .gap-chip { display: inline-block; margin: 0 6px 6px 0; padding: 2px 8px; border: 1px solid var(--line-strong); border-radius: 10px; font-size: 12px; }
+    .mine-row { display: grid; grid-template-columns: 24px 1fr 90px 90px; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 13px; }
+    .mine-row.road { grid-template-columns: 24px 1fr; }
+    .mine-row.head { color: var(--muted); font-size: 11px; text-transform: uppercase; border-top: 0; }
+    .mine-row .val { color: var(--muted); text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .mine-row .note { display: block; color: var(--faint); font-size: 12px; }
+    .mine-row.have .nm { text-decoration: none; opacity: 0.65; }
+    .tier { font-size: 10px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 6px; margin-left: 6px; color: var(--muted); white-space: nowrap; }
+    .mine-bar { display: flex; gap: 14px; align-items: center; padding: 10px 16px 0; font-size: 13px; color: var(--muted); }
+    .mine-bar label { cursor: pointer; }
+    @media (max-width: 900px) { .charts { flex-direction: column; } .charts .panel { width: 100%; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-content">
+      <h1>Job<span>Hunter</span></h1>
+      <div class="header-stats" id="headerStats"></div>
+      <div class="header-actions">
+        <a href="/" class="btn-link">Jobs</a>
+        <a href="/skills.html" class="btn-link active-link">Skills</a>
+        <a href="/outreach.html" class="btn-link">Outreach</a>
+      </div>
+    </div>
+  </header>
+
+  <div class="skills-page">
+    <div class="charts">
+      <div class="panel">
+        <div class="panel-header"><h2>General skills in demand</h2><span class="panel-count" id="allCount"></span></div>
+        <div class="pad" id="allChart"></div>
+      </div>
+      <div class="panel junior">
+        <div class="panel-header"><h2>Junior / new grad demand</h2><span class="panel-count" id="juniorCount"></span></div>
+        <div class="pad" id="juniorChart"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header"><h2>Ads collected</h2></div>
+      <div class="pad" id="adList"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header"><h2>My skills: stats</h2><span class="panel-count" id="mineCount"></span></div>
+      <div class="mine-stats" id="mineStats"></div>
+      <div class="gaps" id="mineGaps"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header"><h2>My skills</h2><span class="panel-count">every skill seen in the ads; new ones appear automatically</span></div>
+      <div class="mine-bar">
+        <label><input type="checkbox" id="onlyMissing" onchange="renderMine()"> show only the ones I am missing</label>
+        <span>Tags: <b>must</b> = junior/fullstack essentials, <b>boost</b> = helps you rise, <b>stand out</b> = rare.</span>
+      </div>
+      <div class="pad" id="mineList"></div>
+    </div>
+
+    <div class="charts" id="roadmap"></div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => { const d = document.createElement("div"); d.textContent = s == null ? "" : String(s); return d.innerHTML; };
+    const send = (method, url, body) => fetch(`/api/skills${url}`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) }).then((r) => r.json());
+
+    function chart(rows, total) {
+      if (!rows.length) return `<div class="none">No ads yet. Paste one into Claude Code for a CV and it is counted here.</div>`;
+      const max = rows[0].n;
+      return rows.slice(0, 25).map((r) => `
+        <div class="bar-row" title="${esc(r.skill)}: in ${r.n} of ${total} ads">
+          <span class="name">${esc(r.skill)}</span>
+          <span class="track"><i style="width:${(r.n / max) * 100}%"></i></span>
+          <span class="val"><b>${r.n}</b> · ${Math.round((r.n / total) * 100)}%</span>
+        </div>`).join("");
+    }
+
+    async function load() {
+      const s = await fetch("/api/skills").then((r) => r.json());
+      $("headerStats").innerHTML = `<span class="chip">${s.total} ads</span><span class="chip">${s.juniorTotal} junior / new grad</span>`;
+      $("allCount").textContent = `${s.total} ads`;
+      $("juniorCount").textContent = `${s.juniorTotal} ads`;
+      $("allChart").innerHTML = chart(s.all, s.total);
+      $("juniorChart").innerHTML = chart(s.junior, s.juniorTotal);
+      $("adList").innerHTML = s.ads.length ? s.ads.map((a) => `
+        <div class="ad-row">
+          <span class="t" title="${esc(a.skills.join(", "))}">${esc(a.title)}</span>
+          <span class="d">${a.skills.length} skills · ${esc(a.added_at.slice(0, 10))}</span>
+          <label><input type="checkbox" ${a.junior ? "checked" : ""} onchange="setJunior(${a.id}, this.checked)"> junior</label>
+          <button onclick="removeAd(${a.id})">Remove</button>
+        </div>`).join("") : `<div class="none">Nothing collected yet.</div>`;
+      S = s; renderMine();
+    }
+
+    const setJunior = (id, junior) => send("PUT", `/ads/${id}`, { junior }).then(load);
+    const removeAd = (id) => confirm("Remove this ad from the skill counts?") && send("DELETE", `/ads/${id}`).then(load);
+
+    // ─── My skills ───
+    let S, M;
+    const TIER = { must: "must", boost: "boost", stand: "stand out" };
+    const pct = (n, d) => (d ? Math.round((n / d) * 100) : 0);
+    const mineSet = () => new Set(M.have);
+    function tick(el) {
+      el.checked ? M.have.push(el.dataset.skill) : (M.have = M.have.filter((x) => x !== el.dataset.skill));
+      renderMine();
+      send("PUT", "/mine", { skill: el.dataset.skill, have: el.checked });
+    }
+    const box = (name, on) => `<input type="checkbox" data-skill="${esc(name)}" ${on ? "checked" : ""} onchange="tick(this)">`;
+    function renderMine() {
+      if (!S || !M) return;
+      const H = mineSet(), only = $("onlyMissing").checked;
+      const jn = Object.fromEntries(S.junior.map((r) => [r.skill, r.n]));
+      const mine = S.all.filter((r) => H.has(r.skill));
+      const demandAll = S.all.reduce((a, r) => a + r.n, 0), demandMine = mine.reduce((a, r) => a + r.n, 0);
+      const match = (ads) => { const m = ads.filter((a) => a.skills.length).map((a) => a.skills.filter((k) => H.has(k)).length / a.skills.length); return { avg: m.length ? Math.round((m.reduce((a, b) => a + b, 0) / m.length) * 100) : 0, good: m.filter((x) => x >= 0.7).length, n: m.length }; };
+      const ma = match(S.ads), mj = match(S.ads.filter((a) => a.junior));
+      const road = Object.entries(M.roadmap).map(([t, items]) => [t, items.filter(([n]) => H.has(n)).length, items.length]);
+      $("mineCount").textContent = `${mine.length} of ${S.all.length} market skills`;
+      const card = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
+      $("mineStats").innerHTML = card(`${pct(mine.length, S.all.length)}%`, `of ${S.all.length} market skills ticked`) +
+        card(`${pct(demandMine, demandAll)}%`, "demand-weighted coverage (popular skills count more)") +
+        card(`${ma.avg}%`, `average match with all ${ma.n} ads`) + card(`${mj.avg}%`, `average match with ${mj.n} junior ads`) +
+        card(`${ma.good} / ${ma.n}`, "ads where you have 70%+ of the skills") +
+        road.map(([t, a, b]) => card(`${a} / ${b}`, t)).join("");
+      const gap = (rows) => rows.filter((r) => !H.has(r.skill)).slice(0, 8).map((r) => `<span class="gap-chip">${esc(r.skill)} · ${r.n}</span>`).join("") || `<span class="none">Nothing missing</span>`;
+      $("mineGaps").innerHTML = `<div><h3>Biggest gaps (all ads)</h3>${gap(S.all)}</div><div><h3>Biggest gaps (junior ads)</h3>${gap(S.junior)}</div>`;
+      const rows = S.all.filter((r) => !only || !H.has(r.skill));
+      $("mineList").innerHTML = `<div class="mine-row head"><span></span><span>Skill</span><span class="val" style="text-align:right">All ads</span><span class="val">Junior ads</span></div>` +
+        (rows.map((r) => { const nt = M.notes[r.skill], j = jn[r.skill] || 0; return `
+        <div class="mine-row ${H.has(r.skill) ? "have" : ""}">${box(r.skill, H.has(r.skill))}
+          <span class="nm">${esc(r.skill)}${nt ? `<span class="tier">${TIER[nt[0]]}</span>` : ""}${nt && nt[1] ? `<span class="note">${esc(nt[1])}</span>` : ""}</span>
+          <span class="val"><b>${r.n}</b> · ${pct(r.n, S.total)}%</span><span class="val"><b>${j}</b> · ${pct(j, S.juniorTotal)}%</span></div>`; }).join("") || `<div class="none">Nothing missing.</div>`);
+      $("roadmap").innerHTML = Object.entries(M.roadmap).map(([t, items]) => `
+        <div class="panel"><div class="panel-header"><h2>${esc(t)}</h2><span class="panel-count">${items.filter(([n]) => H.has(n)).length} / ${items.length}</span></div>
+        <div class="pad">${items.map(([n, note]) => `<div class="mine-row road ${H.has(n) ? "have" : ""}">${box(n, H.has(n))}<span class="nm">${esc(n)}<span class="note">${esc(note)}</span></span></div>`).join("")}</div></div>`).join("");
+    }
+    fetch("/api/skills/mine").then((r) => r.json()).then((m) => { M = m; renderMine(); });
+
+    load();
+  </script>
+</body>
+</html>

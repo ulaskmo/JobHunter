@@ -8,19 +8,16 @@ const { db, POSTED_AT, getJobById, getStats, updateJobStatus, logScrape } = requ
 const { scrapeRemoteOK } = require("./scrapers/remoteok");
 const { scrapeLinkedIn } = require("./scrapers/linkedin");
 const { scrapeKariyer } = require("./scrapers/kariyer");
-const { scrapeToptalent } = require("./scrapers/toptalent");
 const { scrapeArbeitnow } = require("./scrapers/arbeitnow");
 const { scrapeRemotive } = require("./scrapers/remotive");
 const { scrapeJobicy } = require("./scrapers/jobicy");
 const { scrapeWWR } = require("./scrapers/weworkremotely");
 const { scrapeHNHiring } = require("./scrapers/hnhiring");
 const { scrapeBoards } = require("./scrapers/boards");
-const { scrapeIrishJobs } = require("./scrapers/irishjobs");
-const { scrapeLinkedInTR } = require("./scrapers/linkedin_tr");
 const { scrapeWorkable } = require("./scrapers/workable");
 const { scrapeIndeed } = require("./scrapers/indeed");
-const { scrapeLinkedInAbroad, enrichLinkedInDescriptions } = require("./scrapers/linkedin_tr");
-const { initTelegram, sendAlert, notifyPriorityJobs, stopTelegram } = require("./telegram");
+const { scrapeHimalayas } = require("./scrapers/himalayas");
+const { scrapeWorkingNomads } = require("./scrapers/workingnomads");
 const outreach = require("./outreach");
 
 // Rotate server.log if it's grown past 5 MB
@@ -37,10 +34,13 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 app.use("/api/outreach", outreach.router);
+app.use("/api/skills", require("./skills").router);
 
 // Serve CV for download
 app.get("/api/cv", (req, res) => {
-  res.sendFile(path.join(__dirname, "cv.pdf"));
+  const cv = ["cv.pdf", "cv-en.pdf", "cv-tr.pdf"].map((f) => path.join(__dirname, f)).find((f) => fs.existsSync(f));
+  if (!cv) return res.status(404).send("No CV found — put cv.pdf (or cv-en.pdf / cv-tr.pdf) in the JobHunter folder.");
+  res.sendFile(cv);
 });
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
@@ -51,7 +51,7 @@ const LOCATION_PATTERNS = {
     "%turkey%", "%türkiye%", "%istanbul%", "%i̇stanbul%", "%ankara%", "%izmir%",
     "%bursa%", "%antalya%", "%kocaeli%", "%gebze%", "%adana%", "%eskişehir%", "%konya%"
   ],
-  uk: ["%uk%", "%london%", "%united kingdom%", "%england%", "%manchester%", "%edinburgh%", "%scotland%", "%wales%"],
+  uk: ["uk", "%, uk%", "% uk", "uk %", "%london%", "%united kingdom%", "%england%", "%manchester%", "%edinburgh%", "%scotland%", "%wales%"],
   europe: [
     "%germany%", "%berlin%", "%netherlands%", "%amsterdam%", "%france%", "%paris%",
     "%spain%", "%portugal%", "%sweden%", "%europe%"
@@ -159,6 +159,24 @@ app.get("/api/stats", (req, res) => {
   res.json({ stats, sources, recentScrapes });
 });
 
+// Market pulse: ads POSTED in the last 7 / 30 days against the 7 / 30 days
+// before, plus a bar per week (8) and per 30 days (12 — the yearly lap).
+// A period from before the app started collecting reads 0, not a guess:
+// only ads still online at that point were ever seen.
+app.get("/api/market", (req, res) => {
+  const rows = db.prepare(`
+    SELECT CAST(julianday('now') - julianday(${POSTED_AT}) AS INTEGER) age, COUNT(*) n FROM jobs
+    WHERE julianday(${POSTED_AT}) > julianday('now', '-360 days') AND julianday(${POSTED_AT}) <= julianday('now')
+    GROUP BY age
+  `).all();
+  const tracked = Math.floor(db.prepare("SELECT julianday('now') - julianday(MIN(scraped_at)) d FROM jobs").get().d || 0);
+  // Total for the `i`-th period back (0 = current), each `days` long.
+  const period = (i, days) => (i > 0 && tracked < (i + 1) * days ? 0
+    : rows.reduce((t, r) => t + (r.age >= i * days && r.age < (i + 1) * days ? r.n : 0), 0));
+  const series = (count, days) => Array.from({ length: count }, (_, k) => period(count - 1 - k, days)); // oldest → newest
+  res.json({ week: series(8, 7), month: series(12, 30), trackedDays: tracked });
+});
+
 // Update job status
 app.put("/api/jobs/:id/status", (req, res) => {
   const { status } = req.body;
@@ -186,87 +204,116 @@ app.get("/api/jobs/:id", (req, res) => {
 // Manual scrape trigger
 app.post("/api/scrape", async (req, res) => {
   if (isScraping) {
+    askedByUser = true;
     return res.status(409).json({ error: "A scrape run is already in progress" });
   }
-  const { source } = req.body;
+  const { source } = req.body || {};
   res.json({ message: `Scraping ${source || "all"} started...` });
 
-  runAllScrapers({ onlySource: source }).catch((err) => {
+  runAllScrapers({ onlySource: source, force: true }).catch((err) => {
     console.error(`Scrape error: ${err.message}`);
+  });
+});
+
+// percent is time-weighted, so it moves steadily instead of jumping to 90% and stalling.
+app.get("/api/scrape/status", (req, res) => {
+  const total = [...scan.values()].reduce((t, x) => t + x.seconds, 0);
+  const done = [...scan.values()].reduce((t, x) => t + x.seconds * x.part, 0);
+  res.json({
+    running: isScraping,
+    manual: isScraping && askedByUser,
+    percent: isScraping && total ? Math.min(99, Math.floor((done / total) * 100)) : isScraping ? 0 : 100,
+    current: [...scan].filter(([, x]) => x.part < 1).map(([name]) => name),
+    startedAt: isScraping ? scanStartedAt : null,
+    last: JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'last_scan'").get()?.value || "null"),
   });
 });
 
 // ─── Scraper Scheduler ────────────────────────────────────────────────────────
 let isScraping = false;
+let scanStartedAt = null;      // ISO time the running scan began (shown in the header)
+// True when the running scan was asked for with the button, so a reloaded page shows it again.
+let askedByUser = false;
+// Progress of the current run: name → { seconds: typical duration, part: 0..1 done }.
+const scan = new Map();
+const TYPICAL_SECONDS = {
+  linkedin: 800, boards: 95, kariyer: 240, indeed: 400, himalayas: 30, hnhiring: 25, workable: 18, jobicy: 8,
+};
 
-async function runAllScrapers({ onlySource } = {}) {
-  if (isScraping) {
-    console.log("Skipping scrape: previous run still in progress");
-    return;
-  }
-  isScraping = true;
+const MIN = 60 * 1000;
+// Each entry: [name, fn, tier, everyHours, timeoutMinutes]
+// tier "fast"    — each against its own site; safe to run together.
+//                  (LinkedIn has its own Chrome and is one runner, so it never races itself.)
+// tier "browser" — opens a real Chrome; one at a time.
+// everyHours     — how often the scheduled run includes it. Company boards and
+//                  the monthly HN thread barely change within an hour.
+const RUNNERS = [
+  ["remoteok",       scrapeRemoteOK,      "fast", 1, 5],
+  ["arbeitnow",      scrapeArbeitnow,     "fast", 1, 5],
+  ["remotive",       scrapeRemotive,      "fast", 1, 5],
+  ["jobicy",         scrapeJobicy,        "fast", 1, 5],
+  ["weworkremotely", scrapeWWR,           "fast", 1, 5],
+  ["workingnomads",  scrapeWorkingNomads, "fast", 1, 5],
+  ["himalayas",      scrapeHimalayas,     "fast", 2, 10],
+  ["workable",       scrapeWorkable,      "fast", 2, 10],
+  ["hnhiring",       scrapeHNHiring,      "fast", 6, 10],
+  ["boards",         scrapeBoards,        "fast", 6, 15],
+  ["linkedin",       scrapeLinkedIn,      "fast", 1, 50],  // Patchright, own Chrome
+  ["kariyer",        scrapeKariyer,       "browser", 3, 10], // Patchright, PerimeterX scores the IP: go easy
+  ["indeed",         scrapeIndeed,        "browser", 3, 15],
+];
+// When each source last ran, read from scrape_log — so opening the app after a
+// break scans everything, but a restart ten minutes later scans nothing.
+const lastRunAt = db.prepare("SELECT MAX(scraped_at) t FROM scrape_log WHERE source = ?");
+const hoursSince = (name) => {
+  const t = lastRunAt.get(name).t;
+  return t ? (Date.now() - new Date(t.replace(" ", "T") + "Z")) / (60 * MIN) : Infinity;
+};
 
-  console.log("\n=== Running all scrapers ===");
+// A scraper that hangs must not hold the "scrape in progress" lock forever.
+// shortcut: the timed-out scraper isn't cancelled, only abandoned; add an AbortSignal if one ever piles up.
+function withTimeout(promise, minutes, name) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out after ${minutes} min`)), minutes * MIN); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function runAllScrapers({ onlySource, force = false } = {}) {
+  if (isScraping) return;
   const startTime = Date.now();
-  const beforeCount = getStats.get().total;
+  const selected = RUNNERS.filter(([name, , , everyHours]) =>
+    onlySource ? name === onlySource
+      : force || hoursSince(name) > everyHours - 0.1);
+  if (selected.length === 0) return; // nothing due yet
+  isScraping = true;
+  askedByUser = force;
+  scanStartedAt = new Date().toISOString();
+
+  const lastId = db.prepare("SELECT COALESCE(MAX(id), 0) id FROM jobs").get().id;
   const errors = [];
 
-  // Each entry: [name, fn, tier]
-  // tier "fast"     — JSON/RSS APIs; safe to run all at once.
-  // tier "playwright" — launches a browser; serialize to avoid OOM + bans.
-  const runners = [
-    ["remoteok",       scrapeRemoteOK,   "fast"],
-    ["arbeitnow",      scrapeArbeitnow,  "fast"],
-    ["remotive",       scrapeRemotive,   "fast"],
-    ["jobicy",         scrapeJobicy,     "fast"],
-    ["weworkremotely", scrapeWWR,        "fast"],
-    ["hnhiring",       scrapeHNHiring,   "fast"],
-    ["boards",         scrapeBoards,     "fast"],
-    ["irishjobs",      scrapeIrishJobs,  "fast"],
-    ["linkedin_tr",    scrapeLinkedInTR, "fast"],
-    ["workable",       scrapeWorkable,   "fast"],
-    ["linkedin_abroad", scrapeLinkedInAbroad, "fast"],
-    ["linkedin",       scrapeLinkedIn,   "playwright"],
-    ["toptalent",      scrapeToptalent,  "playwright"],
-    ["kariyer",        scrapeKariyer,    "playwright"], // Patchright, PerimeterX
-    ["indeed",         scrapeIndeed,     "playwright"],
-  ];
-
   try {
-    const selected = onlySource
-      ? runners.filter(([name]) => name === onlySource)
-      : runners;
+    console.log(`\n=== Running scrapers: ${selected.map(([name]) => name).join(", ")} ===`);
 
-    // Fast scrapers in parallel — they hit different hosts, no contention.
-    const fastRunners = selected.filter(([, , tier]) => tier === "fast");
-    if (fastRunners.length > 0) {
-      console.log(`Running ${fastRunners.length} API scrapers in parallel...`);
-      await Promise.all(
-        fastRunners.map(async ([name, fn]) => {
-          try { await fn(); }
-          catch (e) {
-            console.error(`${name} scraper failed:`, e.message);
-            errors.push(`${name}: ${e.message}`);
-          }
-        })
-      );
-    }
-
-    // Playwright-based scrapers sequentially — each launches Chromium.
-    const pwRunners = selected.filter(([, , tier]) => tier === "playwright");
-    for (const [name, fn] of pwRunners) {
-      try { await fn(); }
+    scan.clear();
+    for (const [name] of selected) scan.set(name, { seconds: TYPICAL_SECONDS[name] || 4, part: 0 });
+    const run = async ([name, fn, , , timeoutMinutes]) => {
+      // Only LinkedIn reports partial progress; the rest are short enough to count when done.
+      try { await withTimeout(fn((part) => { scan.get(name).part = part; }), timeoutMinutes, name); }
       catch (e) {
         console.error(`${name} scraper failed:`, e.message);
         errors.push(`${name}: ${e.message}`);
+        // Recorded so a source that keeps failing waits for its next slot like any other.
+        logScrape.run({ source: name, jobs_found: 0, new_jobs: 0, errors: e.message, duration_ms: Date.now() - startTime });
       }
-    }
+      scan.get(name).part = 1;
+    };
 
-    // Fill in real descriptions for the best LinkedIn cards and rescore them.
-    if (!onlySource) {
-      try { await enrichLinkedInDescriptions(); }
-      catch (e) { errors.push(`enrich: ${e.message}`); }
-    }
+    // The browser lane (Kariyer → Indeed) runs alongside LinkedIn and the rest.
+    await Promise.all([
+      ...selected.filter(([, , tier]) => tier === "fast").map(run),
+      (async () => { for (const runner of selected.filter(([, , tier]) => tier === "browser")) await run(runner); })(),
+    ]);
 
     // Expire anything posted more than 30 days ago, from every source.
     try {
@@ -277,33 +324,23 @@ async function runAllScrapers({ onlySource } = {}) {
       if (result.changes > 0) console.log(`Marked ${result.changes} stale jobs as expired.`);
     } catch (e) { /* non-fatal */ }
 
-    const afterStats = getStats.get();
-    const newJobs = afterStats.total - beforeCount;
+    const newJobs = db.prepare("SELECT COUNT(*) n FROM jobs WHERE id > ? AND filter_reason IS NULL").get(lastId).n;
     const duration = Date.now() - startTime;
-
     console.log(`=== Scraping complete. ${newJobs} new jobs in ${Math.round(duration / 1000)}s ===\n`);
 
     try {
       logScrape.run({
         source: onlySource || "all",
-        jobs_found: afterStats.total,
+        jobs_found: getStats.get().total,
         new_jobs: newJobs,
         errors: errors.length ? errors.join("; ") : null,
         duration_ms: duration,
       });
     } catch (e) { /* log table is best-effort */ }
-
-    // Alert once per job: every new Turkey match, plus anything scoring 75+.
-    const tr = LOCATION_PATTERNS.turkey;
-    const alertJobs = db.prepare(
-      `SELECT * FROM jobs WHERE notified_at IS NULL AND status = 'new' AND is_expired = 0
-       AND filter_reason IS NULL AND (score >= 80 OR ${tr.map(() => "LOWER(location) LIKE ?").join(" OR ")})
-       ORDER BY score DESC`
-    ).all(...tr);
-    if (alertJobs.length > 0) await notifyPriorityJobs(alertJobs);
-    db.prepare("UPDATE jobs SET notified_at = datetime('now') WHERE notified_at IS NULL").run();
   } finally {
     isScraping = false;
+    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_scan', ?)")
+      .run(JSON.stringify({ started: scanStartedAt, finished: new Date().toISOString() }));
   }
 }
 
@@ -313,28 +350,19 @@ let cronJob;
 let stopOutreach;
 
 async function start() {
-  initTelegram();
-
   httpServer = app.listen(PORT, () => {
     console.log(`\n  Job Hunter Dashboard: http://localhost:${PORT}\n`);
   });
 
-  stopOutreach = outreach.startOutreach({ alert: sendAlert });
+  stopOutreach = outreach.startOutreach();
 
-  console.log("Running initial scrape...");
-  await runAllScrapers();
-
-  const interval = parseInt(process.env.SCRAPE_INTERVAL) || 60;
-  cronJob = cron.schedule(`*/${interval} * * * *`, () => {
+  // Checked every 10 minutes; each source runs when its own interval (RUNNERS)
+  // is up, so a 2-hour sitting gets a full scan at start and fresh ones after.
+  cronJob = cron.schedule("*/10 * * * *", () => {
     runAllScrapers().catch((err) => console.error("Scheduled scrape failed:", err.message));
   });
-
-  console.log(`Scrapers scheduled to run every ${interval} minutes.`);
-  await sendAlert(
-    "<b>Job Hunter Bot Started!</b>\n" +
-    "Scrapers running. Dashboard available.\n" +
-    "Send /help for commands."
-  );
+  console.log("Running initial scrape of every source...");
+  await runAllScrapers();
 }
 
 let shuttingDown = false;
@@ -346,7 +374,6 @@ async function shutdown(signal) {
   if (cronJob) { try { cronJob.stop(); } catch (e) {} }
   if (stopOutreach) { try { stopOutreach(); } catch (e) {} }
   if (httpServer) { await new Promise((r) => httpServer.close(() => r())); }
-  try { await stopTelegram(); } catch (e) {}
   try { db.pragma("wal_checkpoint(TRUNCATE)"); } catch (e) {}
   try { db.close(); } catch (e) {}
 

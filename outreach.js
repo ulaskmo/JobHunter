@@ -354,7 +354,8 @@ function siteLang(html) {
 // row: { company, city, job_title, lang, email, kind, referred_by, subject }
 function draftFor(row) {
   const name = coreName(row.company) || row.company;
-  const toPerson = row.email && rankEmail(row.email, row.email.split("@")[1]) <= 3 && !PREFIX_RANK[0][0].test(row.email.split("@")[0]);
+  const rank = row.email ? rankEmail(row.email, row.email.split("@")[1]) : null;
+  const toPerson = rank !== null && rank <= 3 && !PREFIX_RANK[0][0].test(row.email.split("@")[0]);
   const local = row.city === "İstanbul" || row.city === "Türkiye";
   const sig = [NAME, PHONE, GMAIL_USER, LINKEDIN].filter(Boolean).join("\n");
 
@@ -502,8 +503,9 @@ async function sendMail(to, subject, text, { inReplyTo } = {}) {
 let authFailed = false;
 // One email per call, so the cron spreads them across the working day.
 // Redirects jump the queue — someone at the company is expecting them.
-async function sendNext({ alert } = {}) {
-  if (!configured() || authFailed || sentToday() >= DAILY_CAP) return null;
+async function sendNext() {
+  // Without the CV files every send would fail and burn the row.
+  if (!configured() || authFailed || sentToday() >= DAILY_CAP || !CVS.every((c) => fs.existsSync(c.path))) return null;
   const row = db.prepare(`SELECT * FROM outreach WHERE status = 'approved'
     ORDER BY kind = 'redirect' DESC, city_rank, id LIMIT 1`).get();
   if (!row) return null;
@@ -525,8 +527,7 @@ async function sendNext({ alert } = {}) {
     return row;
   } catch (e) {
     if (e.code === "EAUTH") {
-      authFailed = true; // stop until restart — retrying a bad password gets the account locked
-      if (alert) await alert("<b>Outreach stopped:</b> Gmail rejected the login. Check GMAIL_USER / GMAIL_APP_PASSWORD in .env and restart.");
+      authFailed = true; // stop until restart — retrying a bad password gets the account locked (the page shows a warning)
     } else {
       db.prepare("UPDATE outreach SET status='failed', error=? WHERE id=?").run(e.message.slice(0, 300), row.id);
     }
@@ -623,7 +624,7 @@ function classifyReply({ text, subject, headers, from, row, knownEmails }) {
 
 // ─── Reply + bounce detection (IMAP) ──────────────────────────────────────────
 let checking = false;
-async function checkReplies({ alert } = {}) {
+async function checkReplies() {
   if (!configured() || checking) return { skipped: true };
   const first = db.prepare("SELECT MIN(sent_at) t FROM outreach_sends").get().t;
   if (!first) return { replies: 0, bounces: 0, redirects: 0 };
@@ -649,9 +650,15 @@ async function checkReplies({ alert } = {}) {
       const markSeen = db.prepare("INSERT OR IGNORE INTO outreach_seen (message_id) VALUES (?)");
       const since = new Date(first.replace(" ", "T") + "Z");
 
-      for await (const msg of client.fetch({ since }, { envelope: true, source: true })) {
-        const key = msg.envelope.messageId || `uid:${msg.uid}`;
-        if (seen.get(key)) continue;
+      // Envelopes first (tiny); the full message is downloaded only for mail not handled yet.
+      const fresh = [];
+      for await (const m of client.fetch({ since }, { envelope: true, uid: true })) {
+        const key = m.envelope.messageId || `uid:${m.uid}`;
+        if (!seen.get(key)) fresh.push({ uid: m.uid, envelope: m.envelope, key });
+      }
+      for (const { uid, envelope, key } of fresh) {
+        const msg = { envelope, ...(await client.fetchOne(String(uid), { source: true }, { uid: true })) };
+        if (!msg.source) continue;
         const from = (msg.envelope.from?.[0]?.address || "").toLowerCase();
         const fromName = msg.envelope.from?.[0]?.name || "";
         const subject = msg.envelope.subject || "";
@@ -678,21 +685,18 @@ async function checkReplies({ alert } = {}) {
         const r = classifyReply({ text: parsed.text, subject, headers: parsed.headers, from, row, knownEmails });
 
         if (r.type === "redirect") {
-          // Auto-approved: the company itself named this address.
+          // Lands in Review: an address read out of an email is a guess until you've looked at it.
           const referred_by = fromName && !/@/.test(fromName) && !isAutoReply(parsed.headers, subject) ? fromName : null;
           const d = draftFor({ ...row, email: r.email, kind: "redirect", referred_by });
-          db.prepare(`UPDATE outreach SET email=?, kind='redirect', referred_by=?, subject=?, body=?, status='approved',
+          db.prepare(`UPDATE outreach SET email=?, kind='redirect', referred_by=?, subject=?, body=?, status='draft',
             replied_at=COALESCE(replied_at, datetime('now')), reply_subject=?, reply_text=?, error=? WHERE id=?`)
             .run(r.email, referred_by, d.subject, d.body, subject, r.snippet, `Redirected to ${r.email} by ${from}`, id);
           counts.redirects++;
-          if (alert) await alert(`<b>↪ ${esc(row.company)} redirected you</b>\nTo: ${esc(r.email)} (queued, sends next)\n<i>${esc(r.snippet.slice(0, 300))}</i>`);
         } else if (r.type === "reply") {
           db.prepare(`UPDATE outreach SET status='replied', replied_at=datetime('now'), reply_subject=?, reply_text=?, reply_class=?,
             careers_url=COALESCE(?, careers_url), error=? WHERE id=?`)
             .run(subject, r.snippet, r.cls, r.link, r.link ? "They pointed you to an application link" : null, id);
           counts.replies++;
-          const label = { interested: "🔥 Interested", later: "⏳ Not right now", no: "✕ No", unknown: "📬 Reply" }[r.cls];
-          if (alert) await alert(`<b>${label}: ${esc(row.company)}</b>\n${esc(subject)}\n<i>${esc(r.snippet.slice(0, 300))}</i>${r.link ? `\nApply link: ${esc(r.link)}` : ""}`);
         }
       }
     } finally {
@@ -707,10 +711,8 @@ async function checkReplies({ alert } = {}) {
   }
   return counts;
 }
-const esc = (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
 // ─── Scheduling ───────────────────────────────────────────────────────────────
-function startOutreach({ alert }) {
+function startOutreach() {
   const cron = require("node-cron");
   const tz = { timezone: "Europe/Istanbul" };
   const jobs = [
@@ -721,9 +723,9 @@ function startOutreach({ alert }) {
     // Every 15 min in Istanbul office hours, with jitter so it doesn't look scripted.
     cron.schedule("*/15 10-16 * * 1-5", async () => {
       await sleep(Math.random() * 8 * 60 * 1000);
-      await sendNext({ alert });
+      await sendNext();
     }, tz),
-    cron.schedule("*/30 * * * *", () => checkReplies({ alert }), tz),
+    cron.schedule("*/30 * * * *", () => checkReplies(), tz),
   ];
   console.log(`[Outreach] scheduled (${configured() ? `sending as ${GMAIL_USER}, ${DAILY_CAP}/day` : "sending OFF — set GMAIL_USER and GMAIL_APP_PASSWORD"})`);
   return () => jobs.forEach((j) => j.stop());
@@ -790,7 +792,7 @@ router.put("/:id", (req, res) => {
 });
 
 // Allowed moves only — a sent email can never be put back in the queue.
-const MOVES = { approved: ["draft"], draft: ["approved", "skipped"], skipped: ["draft", "approved", "pending", "no_site", "no_email"], pending: ["skipped"], replied: ["sent", "bounced"], sent: ["replied"] };
+const MOVES = { approved: ["draft", "failed"], draft: ["approved", "skipped"], skipped: ["draft", "approved", "pending", "no_site", "no_email"], pending: ["skipped"], replied: ["sent", "bounced"], sent: ["replied"] };
 function moveRows(ids, status) {
   if (!MOVES[status] || !Array.isArray(ids)) return null;
   const from = MOVES[status].map(() => "?").join(",");
@@ -854,23 +856,7 @@ router.post("/test", async (req, res) => {
   }
 });
 
-// Plain-text summary for Telegram /outreach.
-function summary() {
-  const n = (sql, ...a) => db.prepare(sql).get(...a).n;
-  return {
-    review: n("SELECT COUNT(*) n FROM outreach WHERE status = 'draft'"),
-    queue: n("SELECT COUNT(*) n FROM outreach WHERE status = 'approved'"),
-    sentToday: sentToday(), cap: DAILY_CAP,
-    emailsSent: n("SELECT COUNT(*) n FROM outreach_sends"),
-    companies: n("SELECT COUNT(*) n FROM outreach WHERE contact_count > 0"),
-    replied: n("SELECT COUNT(*) n FROM outreach WHERE replied_at IS NOT NULL"),
-    interested: n("SELECT COUNT(*) n FROM outreach WHERE reply_class = 'interested'"),
-    toLookUp: n("SELECT COUNT(*) n FROM outreach WHERE status = 'pending'"),
-  };
-}
-const nextDrafts = (limit = 5) => db.prepare("SELECT * FROM outreach WHERE status = 'draft' ORDER BY kind = 'redirect' DESC, city_rank, id LIMIT ?").all(limit);
-
-module.exports = { draftFor, router, startOutreach, discover, checkReplies, sendNext, queueFollowups, summary, nextDrafts, moveRows };
+module.exports = { router, startOutreach };
 
 // ─── Self-check: node outreach.js --check ─────────────────────────────────────
 if (require.main === module && process.argv.includes("--check")) {

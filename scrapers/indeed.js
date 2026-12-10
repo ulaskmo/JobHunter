@@ -69,9 +69,10 @@ async function scrapeIndeed() {
   });
   const page = ctx.pages()[0] || (await ctx.newPage());
 
+  let pages = PAGES;              // drops to 1 at the first page-2 login wall
   try {
     outer: for (const s of SEARCHES) {
-      for (let p = 0; p < PAGES; p++) {
+      for (let p = 0; p < pages; p++) {
         const params = new URLSearchParams({ q: s.q, l: s.l, fromage: "7", start: String(p * 10) });
         await page.goto(`https://${s.domain}/jobs?${params}`, { waitUntil: "domcontentloaded", timeout: 45000 })
           .catch((e) => errors.push(`${s.q}@${s.domain}: ${e.message}`));
@@ -84,6 +85,9 @@ async function scrapeIndeed() {
         }
         if (!results) {
           const title = await page.title().catch(() => "?");
+          // Since ~2026-11-28 logged-out visitors get page 1 only; page 2 asks
+          // for a sign-in. Take page 1 of every search instead of stopping.
+          if (p > 0 && /sign in/i.test(title)) { pages = 1; break; }
           errors.push(/sign in/i.test(title)
             ? "Indeed wants a login — run: npm run indeed-login"
             : `blocked (${title}) — stopping`);

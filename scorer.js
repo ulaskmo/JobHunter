@@ -55,11 +55,6 @@ const LOCATIONS = {
     "česko", "praha", "magyarország", "reykjavík", "nürnberg", "nuremberg", "hannover", "dresden",
     "europe",
   ],
-  usa: [
-    "united states", "usa", "new york", "san francisco",
-    "los angeles", "chicago", "seattle", "boston", "austin", "denver",
-    "miami", "atlanta", "portland", "california", "texas", "washington"
-  ],
   canada: [
     "canada", "toronto", "vancouver", "montreal", "montréal", "ottawa",
     "calgary", "edmonton", "waterloo", "ontario", "british columbia", "quebec",
@@ -101,14 +96,6 @@ const KEYWORDS = {
     "deep learning", "llm engineer", "mlops",
     "yapay zeka", "makine öğrenmesi", "veri bilimci",
   ],
-  skills: [
-    "c#", "csharp", ".net", "blazor", "asp.net", "node.js", "nodejs",
-    "typescript", "javascript", "react", "angular", "python", "java",
-    "sql", "aws", "azure", "blockchain", "solidity", "express",
-    "full stack", "fullstack", "full-stack", "backend", "back-end",
-    "frontend", "front-end", "web developer", "software engineer",
-    "software developer", "devops", "cloud", "api", "microservices"
-  ],
   // Title must contain one of these for a junior bonus to apply.
   junior_title: [
     "junior", "jr.", "jr ", "entry-level", "entry level",
@@ -126,9 +113,7 @@ const KEYWORDS = {
   ],
   // Hard exclusions — title must NOT contain these for the job to stay.
   senior_title: [
-    "senior", "sr.", "snr", "snr.", "principal", "staff",
-    "lead engineer", "lead developer", "lead software",
-    "tech lead", "team lead", "engineering lead", "architect",
+    "senior", "sr", "snr", "principal", "staff", "lead", "architect",
     "head of", " head,", "director", "vp ", "vp,", "vice president",
     "manager", "cto", "ceo", "distinguished", "fellow",
     // "II" / "2" is mid-level and allowed; III and up are senior.
@@ -152,6 +137,9 @@ const KEYWORDS = {
     "qa engineer", "qa developer", "test engineer", "sdet",
     "automation engineer", "infrastructure engineer",
     "programmer", "coder",
+    "product engineer", "founding engineer", "android", "ios", "flutter",
+    "react native", "member of technical staff", "research engineer",
+    "forward deployed engineer", "ar-ge",
     "it developer", "application developer", "applications developer",
     "systems developer", "solutions developer",
     "software engineer", "software developer",
@@ -183,7 +171,12 @@ const KEYWORDS = {
     "structural engineer", "biomedical engineer", "environmental engineer",
     "hardware engineer", "rf engineer", "power engineer", "audio engineer",
     "sound engineer", "field engineer", "maintenance engineer",
-    "reliability engineer", "safety engineer", "test engineer",
+    "safety engineer",
+    "makine mühendisi", "elektrik mühendisi", "endüstri mühendisi", "kalite mühendisi",
+    "inşaat mühendisi", "kimya mühendisi", "üretim mühendisi", "proses mühendisi",
+    "satış mühendisi", "bakım mühendisi", "gıda mühendisi", "çevre mühendisi",
+    "harita mühendisi", "maden mühendisi", "tekstil mühendisi", "metalurji mühendisi",
+    "saha mühendisi", "proje mühendisi", "planlama mühendisi", "tasarım mühendisi",
     "industrial engineer", "plant engineer", "project engineer",
     "sales engineer", "support engineer", "service engineer",
     "network engineer", "systems engineer", "security analyst",
@@ -216,15 +209,20 @@ function includesAny(text, list) {
 
 // Word-boundary match — "intern" won't match "international". For phrases we
 // anchor at both ends so "2 years" still matches "needs 2 years experience".
+const wordRe = new Map(); // keyword → compiled regex (built once, not per job)
 function wordMatch(text, kw) {
   if (!kw) return false;
+  if (!wordRe.has(kw)) wordRe.set(kw, buildWordRe(kw));
+  return wordRe.get(kw).test(text);
+}
+function buildWordRe(kw) {
   const esc = escapeRegex(kw);
   // For keywords that start/end with a non-word char (c#, .net, jr.), skip \b
   // on the adjacent side because \b needs a word transition.
   const needsLeft = /^[\w]/.test(kw);
   const needsRight = /[\w]/.test(kw[kw.length - 1]);
   const pattern = (needsLeft ? "\\b" : "") + esc + (needsRight ? "\\b" : "");
-  return new RegExp(pattern, "i").test(text);
+  return new RegExp(pattern, "i");
 }
 
 function matchesAnyWord(text, list) {
@@ -236,16 +234,18 @@ function filterWords(text, list) {
   return list.filter((kw) => wordMatch(text, kw));
 }
 
-// Extract the largest "N+ years" or "N-M years" figure from free text. Used
-// to demote listings that require many years of experience.
+// Years of experience a listing asks for (the lower bound of "2-5 years").
+// The number only counts next to an experience word, so "must be 18 years or
+// older" and "for over 20 years we have built…" don't demote the job.
+const YEARS_CTX = /experience|deneyim|tecr[üu]be|professional|hands-on|industry|minimum|at least|en az/i;
 function maxYearsRequired(text) {
   let max = 0;
   const re = /\b(\d{1,2})\s*\+?\s*(?:-\s*\d{1,2}\s*)?(?:years?|yrs?|yıl)\b/gi;
   let m;
   while ((m = re.exec(text))) {
     const n = parseInt(m[1], 10);
-    if (Number.isFinite(n) && n > max) max = n;
-    if (max >= 15) break; // plenty
+    if (n > 15 || n <= max) continue;
+    if (YEARS_CTX.test(text.slice(Math.max(0, m.index - 30), m.index + m[0].length + 50))) max = n;
   }
   return max;
 }
@@ -262,6 +262,8 @@ const CORE_STACK = [
   "c#", ".net", "asp.net", "blazor", "sql", "typescript", "javascript",
   "python", "java", "aws", "node.js", "react",
 ];
+const GENERIC_TITLE = ["engineer", "mühendis", "mühendisi", "muhendis", "muhendisi", "r&d", "arge", "ar-ge", "araştırma geliştirme"];
+const SOFTWARE_IN_DESC = ["software", "yazılım", "yazilim", "programming", "developer", "geliştirici", "embedded", "gömülü", "c++"];
 // "God tier": C#, .NET family and SQL score double and add a bonus.
 const GOD_STACK = ["c#", ".net", "asp.net", "blazor", "sql"];
 
@@ -277,10 +279,16 @@ const CYBER_TITLE = [
   "threat intelligence", "siber güvenlik", "bilgi güvenliği",
 ];
 
-const MID_TITLE = [
-  "mid", "mid-level", "mid level", "intermediate", "engineer ii",
-  "developer ii", "software engineer 2", "engineer 2", "developer 2",
+// Not what the user is after: shown, but never S and always last in their tier.
+const QA_TITLE = [
+  "qa", "quality assurance", "test engineer", "test engineering", "tester", "sdet", "test automation",
+  "in test", "test uzmanı", "test mühendisi", "yazılım test",
 ];
+
+const MID_TITLE = ["mid", "mid-level", "mid level", "intermediate"];
+// "Data Engineer II", "Software Engineer 2", "Developer II – Payments": the
+// second rung of the ladder, past junior. Kept, but never S tier.
+const LEVEL_TWO_RE = /\b(ii|2)\s*($|[,\-–—(|/:])/i;
 
 // Remote only if the listing itself says so — not because "remote" appears
 // somewhere in a long description.
@@ -289,8 +297,11 @@ const REMOTE_PHRASES = [
   "work from anywhere", "remote position", "remote role", "this role is remote",
   "tamamen uzaktan", "uzaktan çalışma",
 ];
-const REMOTE_ONLY_SOURCES = new Set(["remoteok", "remotive", "jobicy", "weworkremotely"]);
+const REMOTE_ONLY_SOURCES = new Set(["remoteok", "remotive", "jobicy", "weworkremotely", "himalayas", "workingnomads"]);
 const REMOTE_OPEN = ["anywhere", "worldwide", "global", "emea", "europe", "international"];
+
+// Remote, but only for people in another region.
+const OTHER_REGION_RE = /\b(latam|latin america|south america|north america|americas|apac|asia[- ]pacific|africa)\b/i;
 
 const US_STATES = "AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC";
 const US_LOCATION_RE = new RegExp(`(,\\s*(${US_STATES})\\b)|\\b(united states|usa|u\\.s\\.a?\\.?|us)\\b|\\b(new york|san francisco|seattle|boston|austin|chicago|los angeles|denver|atlanta|miami|bay area)\\b`, "i");
@@ -299,12 +310,13 @@ const US_LOCATION_RE = new RegExp(`(,\\s*(${US_STATES})\\b)|\\b(united states|us
 const US_ONLY_TEXT = [
   /\b(u\.?s\.?|united states|american) citizen(s|ship)?\b/i,
   /\bsecurity clearance\b|\b(ts\/sci|top secret|secret clearance|public trust clearance)\b/i,
-  /\bgreen card\b/i,
+  /\bgreen card (holders?|required|only)\b|\b(citizens?|citizenship) or (a )?green card\b/i,
   /\b(authori[sz]ed|eligible|legally able) to work in the (u\.?s\.?a?|united states)\b/i,
   /\b(reside|live|be located|be based|located) (in|within) the (u\.?s\.?a?|united states|contiguous)\b/i,
   /\b(us|u\.s\.|usa|united states)[- ](only|based candidates|residents? only)\b/i,
   /\b(north america|americas|us time ?zones?)[- ]only\b/i,
   /\bitar\b|\bus persons?\b/i,
+  /\bremote\s*\(\s*(us|usa|u\.s\.|united states)( only)?\s*\)/i,
 ];
 const NO_SPONSOR_RE = /\b(no|not|unable to|cannot|can't|will not|won't|do not|does not) (provide |offer )?(visa |work permit )?sponsor/i;
 
@@ -320,15 +332,20 @@ function scoreJob(job) {
   // ─── Step 1: Is this a role we want at all? ────────────────────────────────
   const isCyber = matchesAnyWord(title, CYBER_TITLE);
   if (!isCyber && matchesAnyWord(title, KEYWORDS.non_software)) return hide("Not a software role");
-  if (!isCyber && !matchesAnyWord(title, KEYWORDS.software_title)) return hide("Title doesn't match software roles");
+  // Generic titles ("Engineer - R&D" at Beko, "Mühendis") are kept while the
+  // description is unknown or mentions software; the LinkedIn detail pass
+  // rescores them once the description is in.
+  const genericOK = matchesAnyWord(title, GENERIC_TITLE) && (desc.length < 100 || matchesAnyWord(desc, [...SOFTWARE_IN_DESC, ...CORE_STACK]));
+  if (!isCyber && !genericOK && !matchesAnyWord(title, KEYWORDS.software_title)) return hide("Title doesn't match software roles");
   if (matchesAnyWord(title, KEYWORDS.senior_title)) return hide(`Senior/lead title ("${job.title}")`);
 
   // ─── Step 2: Where is it, and can the user apply? ──────────────────────────
   // Location comes from the location field + title; the description is only a
   // fallback when the listing has no location.
   const locText = location ? `${title} ${locLower} ${tags}` : text;
-  const company = (job.company || "").toLowerCase().replace(/\s+/g, "");
-  const isTRCompany = TR_COMPANIES.has(company);
+  // "Trendyol Group", "Çiçeksepeti" → trendyolgroup, ciceksepeti
+  const company = (job.company || "").toLocaleLowerCase("tr").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ı/g, "i").replace(/[^a-z0-9]/g, "");
+  const isTRCompany = [...TR_COMPANIES].some((t) => company.startsWith(t));
 
   const isRemote =
     REMOTE_ONLY_SOURCES.has(job.source) ||
@@ -351,6 +368,7 @@ function scoreJob(job) {
   for (const re of US_ONLY_TEXT) if (re.test(text)) return hide("US citizenship/clearance/work authorization required");
   if (isUSLoc) return hide(`US-based (${location})`);
   if (isExcluded) return hide(`Excluded location (${location})`);
+  if (!isHome && !isAbroadOK && OTHER_REGION_RE.test(locLower) && !includesAny(locLower, REMOTE_OPEN)) return hide(`Remote for another region (${location})`);
   if (!isHome && !isRemote && !isAbroadOK && !(isTRCompany && !location)) return hide(`On-site outside target countries (${location || "unknown"})`);
   if (!isHome && !isRemote && NO_SPONSOR_RE.test(text)) return hide("On-site abroad, no visa sponsorship");
 
@@ -412,16 +430,23 @@ function scoreJob(job) {
 
   fit = Math.max(0, Math.min(1, fit));
   const low = { S: 80, A: 60, B: 40 }[tier];
-  const score = Math.min(tier === "S" ? 100 : low + 19, low + Math.round(fit * 20));
+  let score = Math.min(tier === "S" ? 100 : low + 19, low + Math.round(fit * 20));
+
+  if (LEVEL_TWO_RE.test(title.trim()) && tier === "S") {
+    tier = "A";
+    score = Math.min(79, 60 + Math.round(fit * 20));
+    lines.push("− Level II title → not junior, capped at tier A");
+  }
+  if (matchesAnyWord(title, QA_TITLE)) {
+    if (tier === "S") tier = "A";
+    score = { A: 60, B: 40 }[tier];
+    lines.push(`− QA / test role → bottom of tier ${tier}`);
+  }
 
   return { score, rating: tier, breakdown: lines.join("\n"), is_remote: isRemote ? 1 : 0, hidden: false, filter_reason: null };
 }
 
-function isPriorityJob(job) {
-  return job.score >= 80;
-}
-
-module.exports = { scoreJob, isPriorityJob, LOCATIONS, KEYWORDS, TR_COMPANIES };
+module.exports = { scoreJob };
 
 // Self-check: node scorer.js
 if (require.main === module) {
@@ -456,5 +481,32 @@ if (require.main === module) {
   const s = j({ title: "Junior AI Engineer", location: "Dublin, Ireland", description: "python aws typescript" });
   assert.ok(s.score >= 95, s.score);
   assert.strictEqual(j({ title: "Software Engineer", location: "Dublin", description: "python, 6+ years experience" }).rating, "A");
+  // Generic titles: kept until the description says otherwise.
+  assert.ok(!j({ title: "Engineer - R&D", location: "Istanbul, Istanbul, Türkiye" }).hidden);
+  assert.ok(!j({ title: "Ar-Ge Mühendisi", location: "İstanbul, Türkiye", description: "Gömülü yazılım geliştirme, C/C++ ve Python ile ".repeat(4) }).hidden);
+  assert.ok(j({ title: "Engineer - R&D", location: "Istanbul, Türkiye", description: "Design of refrigerator compressors, thermal testing and CAD drawings. ".repeat(3) }).hidden);
+  assert.ok(j({ title: "Mechanical Engineer", location: "Istanbul, Türkiye" }).hidden);
+  assert.ok(j({ title: "Makine Mühendisi", location: "Bursa, Türkiye" }).hidden);
+  // Titles that used to be dropped, senior spellings, years, regions.
+  for (const t of ["Data Engineer II", "Software Engineer 2", "Software Developer II - Payments", "Software Engineer II (Backend)"])
+    assert.strictEqual(j({ title: t, location: "Dublin, Ireland", description: "C#, .NET, SQL" }).rating, "A", t);
+  assert.strictEqual(j({ title: "Software Engineer", location: "Dublin, Ireland", description: "C#, .NET, SQL. Team of 2 - 5 people" }).rating, "S");
+  for (const t of ["QA Engineer", "QA Test Engineer", "Software Developer in Test", "Yazılım Test Uzmanı"]) {
+    const qa = j({ title: "Junior " + t, location: "Dublin, Ireland", description: "C#, .NET, SQL" });
+    assert.deepStrictEqual([qa.rating, qa.score], ["A", 60], t);
+  }
+  for (const t of ["Site Reliability Engineer", "QA Test Engineer", "Product Engineer", "Android Engineer", "Founding Engineer"])
+    assert.ok(!j({ title: t, location: "Dublin" }).hidden, t);
+  for (const t of ["Sr Software Engineer", "Sr. Software Engineer", "Software Engineering Lead", "Lead Developer"])
+    assert.ok(j({ title: t, location: "Dublin" }).hidden, t);
+  const pad = " " + "x ".repeat(200);
+  assert.strictEqual(j({ title: "Software Developer", location: "Dublin", description: "C# SQL. Applicants must be 18 years or older." + pad }).rating, "S");
+  assert.strictEqual(j({ title: "Software Developer", location: "Dublin", description: "C# SQL. For over 20 years we have built software." + pad }).rating, "S");
+  assert.strictEqual(j({ title: "Software Developer", location: "Dublin", description: "C# SQL. Minimum 7 years of experience." + pad }).rating, "A");
+  assert.ok(j({ source: "remotive", title: "Software Engineer", location: "LATAM" }).hidden);
+  assert.ok(!j({ source: "remotive", title: "Software Engineer", location: "Europe, North America, APAC" }).hidden);
+  assert.ok(j({ title: "Software Engineer", location: "Remote", description: "Acme | Remote (US) | Full-time" }).hidden);
+  assert.ok(!j({ title: "Software Developer", location: "Remote", description: "We sponsor visas and green card applications" }).hidden);
+  assert.strictEqual(j({ title: "Backend Developer", company: "Trendyol Group", location: "Istanbul" }).breakdown.includes("top Turkish company"), true);
   console.log("scorer self-check ok");
 }

@@ -11,10 +11,12 @@ const { sleep } = require("./_http");
 // tiny injected <script> copies it into a DOM attribute we can read.
 // Pagination is client-side (cp=2 renders empty), so: one page per keyword.
 // PerimeterX blocks bursts (2nd search in quick succession got "Press & Hold"),
-// so each hourly run takes a rotating batch of 5 keywords, spaced 15–25s apart
-// — the full list is covered every 3 hours. PX flags the browser *profile*
-// (its _px cookies), not the IP: a block wipes the profile so the next run
-// starts clean (tested: flagged profile blocked, fresh one scraped 142 cards).
+// so each run (every 3 h) takes a rotating batch of 5 keywords, 30–45 s apart. PX flags the browser *profile*
+// (its _px cookies), not the IP. Blocks come and go (2026-12-07: same 5 searches
+// blocked once, then passed clean), so a block waits and retries that search
+// once; the profile is wiped only when a whole run got nothing. Wiping on every
+// block kept each run a brand-new visitor — the most challenged kind — and
+// blocked nearly every run from mid-November to 2026-12-07.
 
 const PROFILE_DIR = path.join(__dirname, "..", "session", "kariyer");
 const BATCH = 5;
@@ -84,13 +86,14 @@ async function scrapeKariyer() {
   });
   const page = ctx.pages()[0] || (await ctx.newPage());
 
-  let blocked = false;
+  let blocked = false, blocks = 0;
   const batches = Math.ceil(KEYWORDS.length / BATCH);
-  const b = Math.floor(Date.now() / 3600000) % batches;
+  const b = Math.floor(Date.now() / (3 * 3600000)) % batches;
   const keywords = KEYWORDS.slice(b * BATCH, b * BATCH + BATCH);
 
   try {
-    for (const kw of keywords) {
+    for (let k = 0; k < keywords.length; k++) {
+      const kw = keywords[k];
       await page.goto(`https://www.kariyer.net/is-ilanlari?kw=${encodeURIComponent(kw)}`, { waitUntil: "domcontentloaded", timeout: 45000 })
         .catch((e) => errors.push(`${kw}: ${e.message}`));
       let ad = null;
@@ -101,16 +104,18 @@ async function scrapeKariyer() {
       if (!ad) {
         const html = await page.content().catch(() => "");
         if (/Access to this page has been denied|px-captcha|Press & Hold/i.test(html)) {
-          errors.push("PerimeterX block — profile reset for next run");
-          blocked = true;
+          if (++blocks === 1) { await sleep(45000 + Math.random() * 15000); k--; continue; } // retry once
+          errors.push("PerimeterX block twice — stopped");
+          blocked = jobsFound === 0; // a profile that got nothing all run is flagged: start fresh
           break;
         }
         errors.push(`${kw}: no listing data`);
         continue;
       }
-      jobsFound += ad.list.length;
-      for (const j of ad.list) if (j.jobId && ingestJob(toJob(j))) newJobs++;
-      await sleep(15000 + Math.random() * 10000);
+      const list = ad.list || [];
+      jobsFound += list.length;
+      for (const j of list) if (j.jobId && ingestJob(toJob(j))) newJobs++;
+      await sleep(30000 + Math.random() * 15000);
     }
   } finally {
     await ctx.close().catch(() => {});

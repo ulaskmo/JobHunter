@@ -117,6 +117,8 @@ function card(r) {
     actions = b("btn-info", "✎", `openEdit(${r.id})`) + b("btn-hide", "Unqueue", `move([${r.id}],'draft')`);
   } else if (r.status === "sent") {
     actions = b("btn-interview", "Mark replied", `move([${r.id}],'replied')`, "They replied to your main address");
+  } else if (r.status === "failed") {
+    actions = b("btn-apply", "Retry", `move([${r.id}],'approved')`, "Put it back in the send queue");
   } else if (r.status === "no_email" || r.status === "no_site" || r.status === "skipped") {
     extra = `<div class="add-email"><input placeholder="paste an email (ik@…)" id="addr-${r.id}" onclick="event.stopPropagation()">${b("", "Add", `addEmail(${r.id})`)}</div>`;
     if (r.status === "skipped") actions = b("btn-hide", "Unskip", `move([${r.id}],'${r.email ? "draft" : "pending"}')`);
@@ -163,7 +165,7 @@ async function move(ids, status, { undo = true } = {}) {
   const before = rows.filter((r) => ids.includes(r.id)).map((r) => r.status);
   const res = await api("/status", { ids, status });
   refresh();
-  const label = { approved: "Approved", skipped: "Skipped", draft: "Back to review", replied: "Marked replied", pending: "Will be looked up again" }[status];
+  const label = { approved: currentList === "sent" ? "Queued again" : "Approved", skipped: "Skipped", draft: "Back to review", replied: "Marked replied", pending: "Will be looked up again" }[status];
   if (undo && res.changed && before[0] && before.every((s) => s === before[0])) {
     showToast(`${label} ${res.changed}`, () => move(ids, before[0], { undo: false }));
   } else if (!res.changed) showToast("Nothing changed");

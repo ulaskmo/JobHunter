@@ -67,7 +67,7 @@ async function scrapeHNHiring() {
           const hay = description.toLowerCase();
           const isRemote = /\bremote\b|\bwork from anywhere\b|\bwfh\b/i.test(hay) ? 1 : 0;
           const loc =
-            (hay.match(/\b([A-Za-z]+(?:\s+[A-Za-z]+)?),\s+(?:CA|NY|TX|UK|IE|USA|Ireland|Turkey|Germany|Netherlands|Spain|France|Europe)\b/) || [])[0] ||
+            (description.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?),\s+(?:CA|NY|TX|UK|IE|USA|Ireland|Turkey|Germany|Netherlands|Spain|France|Europe)\b/) || [])[0] ||
             (hay.includes("ireland") ? "Ireland" : null) ||
             (hay.includes("dublin") ? "Dublin, Ireland" : null) ||
             (hay.includes("istanbul") || hay.includes("turkey") ? "Turkey" : null) ||

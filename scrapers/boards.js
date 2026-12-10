@@ -5,41 +5,39 @@ const { fetchJSON, stripHTML, sleep } = require("./_http");
 //   https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true
 //   https://api.lever.co/v0/postings/{token}?mode=json
 //
-// The "token" is usually the company's slug on that ATS. This list is a
-// curated starter — add more as you find them. Companies that are not on
-// Greenhouse/Lever get skipped silently.
+// The "token" is the company's slug on that ATS. Every token below answered
+// HTTP 200 on 2026-11-12; a company that moves ATS shows up as a 404 in the
+// scrape log — move it to the right list or delete it.
 
 const GREENHOUSE = [
   // Ireland / Dublin offices
-  "stripe", "intercom", "hubspot", "coinbase", "squareinc",
-  "workhuman", "flipdish", "tines", "wayflyer",
-  "soundcloud", "autodesk", "atlassian",
+  "stripe", "intercom", "coinbase", "flipdish", "tines", "hubspotjobs", "block",
+  "dropbox", "pinterest", "squarespace", "toast", "qualtrics", "okta", "tripadvisor",
   // Europe / remote-friendly
-  "airbnb", "snowflake", "gitlab", "cloudflare", "datadog",
-  "mozilla", "elastic", "zendesk", "asana", "figma",
-  "shopify", "monzo", "revolut", "wise", "bumble",
-  "plaid", "mongodb", "n26", "deliveroo", "curve",
-  "deepmind", "anthropic", "openai", "huggingface",
-  "scaleai", "databricks", "twilio", "notion",
-  // Turkey-active (verified 2026-09: Trendyol/Insider/Peak/Getir are NOT on
-  // Greenhouse — "peak" and "insider" tokens belong to unrelated US companies)
+  "airbnb", "gitlab", "cloudflare", "datadog", "mozilla", "elastic", "asana", "figma",
+  "monzo", "wise", "mongodb", "n26", "deliveroo", "anthropic", "scaleai", "databricks",
+  "twilio", "discord", "reddit", "relativity", "lyft", "airtable", "gusto", "robinhood",
+  "brex", "udemy", "duolingo", "canonical", "contentful", "getyourguide", "celonis",
+  "adyen", "typeform", "wolt", "sumup", "trustpilot", "hellofresh",
+  // Turkey-active ("peak" and "insider" tokens belong to unrelated US companies)
   "dreamgames", "goodjobgames",
 ];
 
 const LEVER = [
-  // Ireland / Dublin / EU with Lever boards
-  "brex", "ramp", "replicate", "mux", "mercury",
-  "netlify", "discord", "supabase", "vercel",
-  "runwayml", "labelbox", "pinecone", "modal",
-  "linear", "census", "retool", "mistral",
-  "palantir", "anysphere",
-  // Turkey (verified 2026-09)
+  "palantir", "spotify", "binance", "kraken", "outreach", "swile", "qonto", "contentsquare",
+  // Turkey
   "trendyol", "insiderone", "peakgames", "dreamgames", "iyzico", "picus",
   "commencis", "dataroid", "ciceksepeti", "getmidas", "loopgames",
 ];
 
 // Ashby: https://api.ashbyhq.com/posting-api/job-board/{token}
-const ASHBY = ["codeway", "agave", "biggergames"];
+const ASHBY = [
+  "codeway", "agave", "biggergames", // Turkey
+  "openai", "notion", "ramp", "linear", "supabase", "vercel", "modal", "pinecone",
+  "mercury", "runway", "deel", "cohere", "perplexity", "elevenlabs", "cursor", "plaid",
+  "zapier", "posthog", "sentry", "deepl", "neon", "iceye", "krakentech", "wayflyer",
+  "synthesia", "lovable", "n8n", "multiverse", "hiya", "close", "mastra",
+];
 
 // SmartRecruiters: company id, filtered to Turkey postings.
 const SMARTRECRUITERS = ["deliveryhero", "n11"]; // Yemeksepeti / Delivery Hero TR, n11
@@ -50,11 +48,7 @@ const RECRUITEE = ["obilet"];
 // Turkish-company tokens above are listed in scorer.js TR_COMPANIES (S tier).
 // Probed 2026-09-27 and not on any public ATS API: Getir, Hepsiburada, Papara,
 // Sahibinden, Turkcell, Jotform, Param — they post via LinkedIn/Kariyer, which
-// linkedin_tr.js already covers.
-
-function normaliseJob(raw, company, source) {
-  return { ...raw, source, company };
-}
+// scrapers/linkedin.js already covers.
 
 async function scrapeGreenhouseCompany(token) {
   const url = `https://boards-api.greenhouse.io/v1/boards/${token}/jobs?content=true`;
@@ -73,7 +67,7 @@ async function scrapeGreenhouseCompany(token) {
       salary: null,
       description,
       url: j.absolute_url,
-      posted_date: j.updated_at || j.first_published || null,
+      posted_date: j.first_published || j.updated_at || null,
       tags: (j.departments || []).map((d) => d.name).join(", "),
       job_type: "full-time",
       experience_level: null,
@@ -126,7 +120,8 @@ async function scrapeAshbyCompany(token) {
     source: "ashby",
     title: j.title || "Unknown",
     company: token,
-    location: j.location || "",
+    // "Remote" alone hides the country; the address has it.
+    location: [j.location, j.address?.postalAddress?.addressCountry].filter(Boolean).join(", "),
     salary: null,
     description: (j.descriptionPlain || "").slice(0, 2000),
     url: j.jobUrl,
@@ -188,8 +183,6 @@ async function scrapeRecruiteeCompany(token) {
   }));
 }
 
-const ingest = ingestJob;
-
 async function scrapeBoards() {
   const start = Date.now();
   let jobsFound = 0;
@@ -202,7 +195,7 @@ async function scrapeBoards() {
       const jobs = await scrapeGreenhouseCompany(token);
       jobsFound += jobs.length;
       for (const j of jobs) {
-        if (await ingest(j)) newJobs++;
+        if (ingestJob(j)) newJobs++;
       }
       await sleep(200);
     } catch (e) {
@@ -217,7 +210,7 @@ async function scrapeBoards() {
       const jobs = await scrapeLeverCompany(token);
       jobsFound += jobs.length;
       for (const j of jobs) {
-        if (await ingest(j)) newJobs++;
+        if (ingestJob(j)) newJobs++;
       }
       await sleep(200);
     } catch (e) {
@@ -234,7 +227,7 @@ async function scrapeBoards() {
       try {
         const jobs = await fn(token);
         jobsFound += jobs.length;
-        for (const j of jobs) if (await ingest(j)) newJobs++;
+        for (const j of jobs) if (ingestJob(j)) newJobs++;
       } catch (e) {
         errors.push(`${prefix}:${token}:${e.message}`);
       }

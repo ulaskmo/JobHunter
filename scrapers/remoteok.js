@@ -1,19 +1,5 @@
-const https = require("https");
 const { ingestJob, logScrape } = require("../database");
-
-function fetchJSON(url) {
-  return new Promise((resolve, reject) => {
-    https.get(url, { headers: { "User-Agent": "JobHunterBot/1.0" } }, (res) => {
-      let data = "";
-      res.on("data", (chunk) => (data += chunk));
-      res.on("end", () => {
-        try { resolve(JSON.parse(data)); }
-        catch (e) { reject(e); }
-      });
-      res.on("error", reject);
-    }).on("error", reject);
-  });
-}
+const { fetchJSON } = require("./_http");
 
 async function scrapeRemoteOK() {
   const start = Date.now();
